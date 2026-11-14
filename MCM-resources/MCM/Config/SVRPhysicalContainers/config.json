@@ -1,0 +1,25 @@
+{
+  "modName": "SVRPhysicalContainers",
+  "displayName": "SVR Physical Containers",
+  "minMcmVersion": 13,
+  "pluginRequirements": [
+    "SkyUI_SE.esp",
+    "MCMHelper.esp"
+  ],
+  "pages": [
+    {
+      "pageDisplayName": "$SVC_Interaction",
+      "content": [
+        {
+          "id": "bLockpickOnGrab:Interaction",
+          "text": "$SVC_LockpickOnGrab",
+          "help": "$SVC_LockpickOnGrabHelp",
+          "type": "toggle",
+          "valueOptions": {
+            "sourceType": "ModSettingBool"
+          }
+        }
+      ]
+    }
+  ]
+}

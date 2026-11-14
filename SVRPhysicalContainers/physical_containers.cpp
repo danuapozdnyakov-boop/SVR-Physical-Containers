@@ -102,6 +102,7 @@ static std::mutex stateMutex;
 struct ActivationRequest { RE::ObjectRefHandle handle; bool lockpick; };
 static std::vector<ActivationRequest> queuedActivation;
 static std::atomic_uint menuSuspended=0;
+static std::atomic_bool containerDiscoveryRequested=true;
 static void menuState(unsigned bit,bool opening){if(opening)menuSuspended.fetch_or(bit);else menuSuspended.fetch_and(~bit);}
 static RE::ObjectRefHandle lastInteraction;
 struct MenuGrip {RE::ObjectRefHandle handle;unsigned retry=0;};
@@ -128,7 +129,7 @@ struct MenuEvents final:RE::BSTEventSink<RE::MenuOpenCloseEvent>{
    menuState(1,e->opening);
   }else if(e->menuName==RE::LoadingMenu::MENU_NAME){
    std::lock_guard guard(stateMutex);
-   if(e->opening){menuState(4,true);restoreHidden();doors.clear();queuedActivation.clear();}
+   if(e->opening){menuState(4,true);restoreHidden();doors.clear();queuedActivation.clear();containerDiscoveryRequested.store(true);}
    else menuState(4,false);
    logFile<<"loading menu="<<e->opening<<"; container tracking reset\n";logFile.flush();
   }else if(e->menuName==RE::LockpickingMenu::MENU_NAME){
@@ -291,7 +292,12 @@ static void physics(void* w){
  }
  phase.store("idle after physics");
 }
+static bool lockpickOnGrabEnabled(){
+ return GetPrivateProfileIntW(L"Interaction",L"bLockpickOnGrab",1,
+   LR"(.\Data\MCM\Settings\SVRPhysicalContainers.ini)") != 0;
+}
 static void grabbed(bool,RE::TESObjectREFR* ref){
+ if(!lockpickOnGrabEnabled())return;
  if(!ref)return;std::lock_guard guard(stateMutex);
  for(auto& d:doors)if(d.handle==ref->GetHandle() && d.locked){queue(d,true);break;}
 }
@@ -358,7 +364,7 @@ static void holdLatches(){
  }
 }
 static void update(){
- if(!gameReady.load())return;
+ if(!gameReady.load() || menuSuspended.load())return;
  phase.store("update: player");
  auto player=RE::PlayerCharacter::GetSingleton();auto tes=RE::TES::GetSingleton();
  if(!player || !tes || !player->GetParentCell() || !player->Get3D())return;
@@ -383,6 +389,7 @@ static void update(){
   if(menuSuspended.load())break;
   if(!ref->Get3D() || ref->IsLocked()!=request.lockpick)continue;
   if(request.lockpick){
+   if(!lockpickOnGrabEnabled())continue;
    auto api=HiggsAPI::g_higgs;
    if(!api || (api->GetGrabbedObject(true)!=ref.get() && api->GetGrabbedObject(false)!=ref.get()))continue;
   }
@@ -393,7 +400,14 @@ static void update(){
   phase.store("after native container activation");
   logFile<<"activate ref="<<std::hex<<ref->GetFormID()<<std::dec<<" reason="<<(request.lockpick?"grab-lockpick":"opening-motion")<<" locked="<<ref->IsLocked()<<" accepted="<<success<<'\n';logFile.flush();
  }
- static unsigned frame=0;if(++frame%6)return;
+ static auto nextDiscovery=std::chrono::steady_clock::time_point{};
+ static RE::FormID lastCellId=0;
+ const auto discoveryStart=std::chrono::steady_clock::now();
+ const auto cellId=player->GetParentCell()->GetFormID();
+ const bool forcedDiscovery=containerDiscoveryRequested.exchange(false);
+ if(!forcedDiscovery && cellId==lastCellId && discoveryStart<nextDiscovery)return;
+ lastCellId=cellId;
+ nextDiscovery=discoveryStart+std::chrono::milliseconds(250);
  std::vector<Door> discovered;
  phase.store("update: discovering doors");
  tes->ForEachReference([&](RE::TESObjectREFR* ref){
@@ -407,6 +421,14 @@ static void update(){
   if(!d.leaves.empty())discovered.push_back(std::move(d));
   return RE::BSContainer::ForEachResult::kContinue;
  });
+ const auto scanTime=std::chrono::steady_clock::now()-discoveryStart;
+ static auto lastSlowScan=std::chrono::steady_clock::time_point{};
+ if(scanTime>=std::chrono::milliseconds(2) && discoveryStart-lastSlowScan>=std::chrono::seconds(5)){
+  lastSlowScan=discoveryStart;
+  logFile<<"slow discovery: cell="<<std::hex<<cellId<<std::dec
+         <<" ms="<<std::chrono::duration<double,std::milli>(scanTime).count()
+         <<" tracked="<<discovered.size()<<'\n';
+ }
  std::lock_guard guard(stateMutex);
  for(auto& d:discovered)for(auto& old:doors)if(old.handle==d.handle && old.root==d.root){
   d.cooldown=old.cooldown;d.activated=old.activated;
@@ -431,11 +453,11 @@ static void install(){
  }
  if(auto ui=RE::UI::GetSingleton())ui->AddEventSink<RE::MenuOpenCloseEvent>(&menuEvents);
  api->AddPrePhysicsStepCallback(physics);api->AddPostVrikPostHiggsCallback(update);api->AddPostVrikPostHiggsCallback(holdLatches);api->AddGrabbedCallback(grabbed);
- logFile<<"C2.11 early inventory and grab-only lockpicking; gravity/rim-snap lids registered; patched base containers="<<supported.size()<<" models="<<std::size(MODELS)<<"; ordered anchors and shapes; CLUTTER leaves; scoped lockpick visibility; cell tracking reset\n";logFile.flush();
+ logFile<<"C2.13 MCM lockpick toggle; early inventory and grab-only lockpicking; gravity/rim-snap lids registered; patched base containers="<<supported.size()<<" models="<<std::size(MODELS)<<"; ordered anchors and shapes; CLUTTER leaves; scoped lockpick visibility; cell tracking reset\n";logFile.flush();
  phase.store("waiting for save load / native model loading");
 }
 SKSE_EXPORT constinit SKSE::PluginDeclaration SKSEPlugin_Version({
- .Version=REL::Version{0,2,11,0},.Name="SVRPhysicalContainers"sv,.Author="Local physical containers"sv,
+ .Version=REL::Version{0,2,13,0},.Name="SVRPhysicalContainers"sv,.Author="Local physical containers"sv,
  .StructCompatibility=SKSE::StructCompatibility::Dependent,
  .RuntimeCompatibility={REL::Version{1,4,15,0},REL::Version{1,4,15,1}},.MinimumSKSEVersion=REL::Version{0,0,0,0}
 });
@@ -453,7 +475,7 @@ SKSE_PLUGIN_LOAD(const SKSE::LoadInterface* skse){
   if(m->type==SKSE::MessagingInterface::kDataLoaded)install();
   else if(m->type==SKSE::MessagingInterface::kPreLoadGame || m->type==SKSE::MessagingInterface::kNewGame){
    gameReady.store(false);
-   std::lock_guard lock(stateMutex);restoreHidden();doors.clear();queuedActivation.clear();menuSuspended.store(false);
+   std::lock_guard lock(stateMutex);restoreHidden();doors.clear();queuedActivation.clear();containerDiscoveryRequested.store(true);menuSuspended.store(false);
    if(m->type==SKSE::MessagingInterface::kNewGame)gameReady.store(true);
   }else if(m->type==SKSE::MessagingInterface::kPostLoadGame){
    // SKSE dispatches the boolean as (void*)0 or (void*)1, not a pointer to a bool.
@@ -462,4 +484,3 @@ SKSE_PLUGIN_LOAD(const SKSE::LoadInterface* skse){
   }
  });return true;
 }
-

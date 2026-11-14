@@ -1,8 +1,12 @@
-# SVRPhysicalContainers 0.2.11 Beta — source
+# SVRPhysicalContainers 0.2.13 Beta — source
 
-Source matching the 0.2.11 Beta runtime archive. This repository is for code review and development; it is not an installable mod.
+Source matching the 0.2.13 Beta runtime archive. This repository is for code review and development; it is not an installable mod.
 
-## Changes in 0.2.11
+## Changes in 0.2.13
+- Add an optional Lockpick on grab toggle via SkyUI VR and MCM Helper.
+- Reduce reference scans to four per second in the same cell and log slow scans.
+
+## Previous changes in 0.2.11
 - Show inventory earlier when opening hinged parts or drawers.
 - Start lockpicking through an intentional HIGGS grab or normal activation.
 
